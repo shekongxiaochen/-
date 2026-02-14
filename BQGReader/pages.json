@@ -1,0 +1,61 @@
+{
+	"pages": [
+		{
+			"path": "pages/search/search",
+			"style": {
+				"navigationBarTitleText": "找书"
+			}
+		},
+		{
+			"path": "pages/my/my",
+			"style": {
+				"navigationBarTitleText": "我的"
+			}
+		},
+		{
+			"path": "pages/bookshelf/bookshelf",
+			"style": {
+				"navigationBarTitleText": "我的书架"
+			}
+		},
+		{
+			"path": "pages/chapters/chapters",
+			"style": {
+				"navigationBarTitleText": "章节列表"
+			}
+		},
+		{
+			"path": "pages/read/read",
+			"style": {
+				"navigationBarTitleText": "章节阅读"
+			}
+		}
+	],
+	"globalStyle": {
+		"navigationBarTextStyle": "black",
+		"navigationBarBackgroundColor": "#F5F5F5",
+		"backgroundColor": "#F8F8F8"
+	},
+	"tabBar": {
+		"color": "#7A7E83",
+		"selectedColor": "#6b7280",
+		"borderStyle": "black",
+		"backgroundColor": "#ffffff",
+		"fontSize": "16px",
+		"height": "50px",
+		"list": [
+			{
+				"pagePath": "pages/search/search",
+				"iconPath": "",
+				"selectedIconPath": "",
+				"text": "找书"
+			},
+			{
+				"pagePath": "pages/my/my",
+				"iconPath": "",
+				"selectedIconPath": "",
+				"text": "我的"
+			}
+		]
+	}
+}

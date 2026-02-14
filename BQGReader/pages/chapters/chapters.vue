@@ -1,0 +1,312 @@
+<template>
+    <view class="page">
+      <view class="book-info">
+        <text class="book-title">{{ title }}</text>
+        <text class="book-author">{{ author }}</text>
+        <view class="book-action-bar">
+          <view v-if="!isInBookshelf()" class="action-btn" @click="addToBookshelf">
+            <text>加入书架</text>
+          </view>
+          <view v-else class="action-btn added">
+            <text>已在书架</text>
+          </view>
+        </view>
+      </view>
+  
+      <view v-if="loading" class="loading">加载中...</view>
+  
+      <scroll-view v-else scroll-y class="list">
+        <view
+          v-for="chapter in chapters"
+          :key="chapter.index"
+          class="chapter-item"
+          :class="{ 'read': chapter.index <= lastChapterNum, 'current': chapter.index === lastChapterNum }"
+          @click="goRead(chapter)"
+        >
+          <text class="chapter-text">{{ chapter.index }}. {{ chapter.title }}</text>
+          <text v-if="chapter.index === lastChapterNum" class="chapter-badge">读到</text>
+        </view>
+      </scroll-view>
+    </view>
+  </template>
+  
+  <script setup>
+  import { ref } from 'vue'
+  import { onLoad, onUnload } from '@dcloudio/uni-app'
+  
+  const bookId = ref('')
+  const title = ref('')
+  const author = ref('')
+  const chapters = ref([])
+  const loading = ref(false)
+  const lastChapterNum = ref(0) // 最后阅读的章节号
+  let navigateTimer = null // 导航定时器
+  
+  onLoad((options) => {
+    bookId.value = options.bookId || ''
+    title.value = decodeURIComponent(options.title || '')
+    author.value = decodeURIComponent(options.author || '')
+    if (bookId.value) {
+      loadLastReadChapter()
+      fetchChapters()
+    }
+  })
+  
+  // 加载最后阅读的章节
+  const loadLastReadChapter = () => {
+    try {
+      const data = uni.getStorageSync('bookshelf') || '[]'
+      const books = JSON.parse(data)
+      const book = books.find(b => b.id === bookId.value)
+      if (book && book.lastChapterNum) {
+        lastChapterNum.value = parseInt(book.lastChapterNum)
+      }
+    } catch (e) {
+      console.error('加载阅读进度失败', e)
+    }
+  }
+  
+  const fetchChapters = () => {
+    loading.value = true
+    uni.request({
+      url: 'https://apibi.cc/api/booklist',
+      method: 'GET',
+      data: { id: bookId.value },
+      success: (res) => {
+        const list = res.data && res.data.list ? res.data.list : []
+        chapters.value = list.map((t, i) => ({
+          title: t,
+          index: i + 1
+        }))
+      },
+      fail: (err) => {
+        console.error('获取章节失败', err)
+        uni.showToast({ title: '获取章节失败', icon: 'none' })
+      },
+      complete: () => {
+        loading.value = false
+      }
+    })
+  }
+  
+  // 检查是否已在书架
+  const isInBookshelf = () => {
+    try {
+      const data = uni.getStorageSync('bookshelf') || '[]'
+      const books = JSON.parse(data)
+      return books.some(b => b.id === bookId.value)
+    } catch (e) {
+      return false
+    }
+  }
+
+  // 加入书架
+  const addToBookshelf = () => {
+    try {
+      const data = uni.getStorageSync('bookshelf') || '[]'
+      const books = JSON.parse(data)
+      
+      if (books.some(b => b.id === bookId.value)) {
+        uni.showToast({ title: '已在书架中', icon: 'none' })
+        return
+      }
+      
+      books.push({
+        id: bookId.value,
+        title: title.value,
+        author: author.value,
+        lastChapter: null,
+        lastChapterNum: null,
+        addTime: Date.now()
+      })
+      
+      uni.setStorageSync('bookshelf', JSON.stringify(books))
+      uni.showToast({ title: '已加入书架', icon: 'success' })
+    } catch (e) {
+      console.error('加入书架失败', e)
+      uni.showToast({ title: '操作失败', icon: 'none' })
+    }
+  }
+
+  // 更新阅读进度
+  const updateReadingProgress = (chapter) => {
+    try {
+      const data = uni.getStorageSync('bookshelf') || '[]'
+      const books = JSON.parse(data)
+      const index = books.findIndex(b => b.id === bookId.value)
+      
+      if (index !== -1) {
+        books[index].lastChapter = chapter.title
+        books[index].lastChapterNum = chapter.index
+        books[index].lastReadTime = Date.now()
+        // 计算阅读进度百分比
+        if (chapters.value.length > 0) {
+          const progress = Math.round((chapter.index / chapters.value.length) * 100)
+          books[index].readProgress = progress
+        }
+        uni.setStorageSync('bookshelf', JSON.stringify(books))
+        lastChapterNum.value = chapter.index
+      }
+    } catch (e) {
+      console.error('更新阅读进度失败', e)
+    }
+  }
+
+  const goRead = (chapter) => {
+    updateReadingProgress(chapter) // 更新进度
+    const ctitle = encodeURIComponent(chapter.title || '')
+    const btitle = encodeURIComponent(title.value || '')
+    const bauthor = encodeURIComponent(author.value || '')
+    // 获取当前页面栈
+    const pages = getCurrentPages()
+    // 如果页面栈中有阅读页（说明是从阅读页跳转到目录页的），则关闭目录页并替换阅读页
+    // 这样返回时会直接回到书架
+    const hasReadPage = pages.some(page => page.route === 'pages/read/read')
+    if (hasReadPage && pages.length > 1) {
+      // 先关闭当前目录页
+      uni.navigateBack({
+        delta: 1,
+        success: () => {
+          // 延迟一下确保页面关闭完成，然后替换之前的阅读页
+          if (navigateTimer) {
+            clearTimeout(navigateTimer)
+          }
+          navigateTimer = setTimeout(() => {
+            uni.redirectTo({
+              url: `/pages/read/read?bookId=${bookId.value}&chapterNum=${chapter.index}&title=${ctitle}&bookTitle=${btitle}&bookAuthor=${bauthor}`
+            })
+            navigateTimer = null
+          }, 100)
+        }
+      })
+    } else {
+      // 如果没有阅读页（直接从搜索页跳转过来的），正常跳转
+      uni.navigateTo({
+        url: `/pages/read/read?bookId=${bookId.value}&chapterNum=${chapter.index}&title=${ctitle}&bookTitle=${btitle}&bookAuthor=${bauthor}`
+      })
+    }
+  }
+  
+  // 页面卸载时清理资源
+  onUnload(() => {
+    // 清理定时器
+    if (navigateTimer) {
+      clearTimeout(navigateTimer)
+      navigateTimer = null
+    }
+    // 清理响应式数据引用
+    chapters.value = []
+  })
+  </script>
+  
+  <style scoped>
+  .page {
+    flex: 1;
+    background: #f3f4f6;
+    padding: 12px 14px 0;
+    box-sizing: border-box;
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, "PingFang SC",
+      "Helvetica Neue", Arial, sans-serif;
+  }
+  
+  /* 顶部书籍信息卡片 */
+  .book-info {
+    padding: 12px 14px;
+    margin-bottom: 10px;
+    background-color: #ffffff;
+    border-radius: 16px;
+    box-shadow: 0 8px 20px rgba(15, 23, 42, 0.08);
+    border: 1px solid rgba(15, 23, 42, 0.02);
+  }
+  
+  .book-title {
+    font-size: 18px;
+    font-weight: 600;
+    color: #111827;
+    margin-bottom: 4px;
+  }
+  
+  .book-author {
+    font-size: 13px;
+    color: #6b7280;
+    margin-bottom: 8px;
+  }
+
+  .book-action-bar {
+    margin-top: 8px;
+  }
+
+  .action-btn {
+    display: inline-block;
+    padding: 6px 14px;
+    background-color: #6b7280;
+    border-radius: 8px;
+  }
+
+  .action-btn text {
+    font-size: 12px;
+    color: #ffffff;
+  }
+
+  .action-btn.added {
+    background-color: #d1d5db;
+  }
+
+  .action-btn.added text {
+    color: #6b7280;
+  }
+  
+  /* 加载态 */
+  .loading {
+    padding: 24px 0;
+    text-align: center;
+    color: #6b7280;
+    font-size: 13px;
+  }
+  
+  /* 章节列表容器 */
+  .list {
+    height: calc(100vh - 110px);
+    padding-bottom: 16px;
+  }
+  
+  /* 单条章节行：类似 iOS 设置列表风格 */
+  .chapter-item {
+    padding: 10px 14px;
+    background-color: #ffffff;
+    border-bottom-width: 1px;
+    border-bottom-color: #e5e7eb;
+    border-bottom-style: solid;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+  
+  .chapter-item:last-child {
+    border-bottom-width: 0;
+  }
+  
+  .chapter-text {
+    flex: 1;
+    font-size: 14px;
+    color: #111827;
+  }
+  
+  .chapter-item.read .chapter-text {
+    color: #6b7280;
+  }
+  
+  .chapter-item.current .chapter-text {
+    color: #6b7280;
+    font-weight: 600;
+  }
+
+  .chapter-badge {
+    font-size: 12px;
+    color: #6b7280;
+    background-color: #e5e7eb;
+    padding: 2px 8px;
+    border-radius: 10px;
+    margin-left: 8px;
+  }
+  </style>
