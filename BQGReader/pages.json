@@ -27,7 +27,7 @@
 		{
 			"path": "pages/read/read",
 			"style": {
-				"navigationBarTitleText": "章节阅读"
+				"navigationStyle": "custom"
 			}
 		}
 	],

@@ -21,6 +21,15 @@
 			// 线上示例使用
 			// console.log('%c uni-app官方团队诚邀优秀前 端工程师加盟，一起打造更卓越的uni-app & uniCloud，欢迎投递简历到 hr2013@dcloud.io', 'color: red');
 			console.log('App Launch');
+
+			// 初始化全局主题（根据本地夜间模式开关）
+			try {
+				const night = uni.getStorageSync('reader_nightMode')
+				const theme = night === '1' ? 'dark' : 'light'
+				this.setTheme(theme)
+			} catch (e) {
+				this.setTheme('light')
+			}
 			// #ifdef APP-PLUS
 			// App平台检测升级，服务端代码是通过uniCloud的云函数实现的，详情可参考：https://ext.dcloud.net.cn/plugin?id=4542
 			if (plus.runtime.appid !== 'HBuilder') { // 真机运行不需要检查更新，真机运行时appid固定为'HBuilder'，这是调试基座的appid
@@ -54,7 +63,7 @@
 			test: ''
 		},
 		methods: {
-			...mapMutations(['setUniverifyErrorMsg', 'setUniverifyLogin'])
+			...mapMutations(['setUniverifyErrorMsg', 'setUniverifyLogin', 'setTheme'])
 		}
 	}
 </script>

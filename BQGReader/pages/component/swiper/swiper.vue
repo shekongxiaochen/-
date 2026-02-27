@@ -1,3 +1,7 @@
+<!--
+  组件示例页 swiper.vue
+  - 演示 uni-app 原生 swiper 可滑动视图组件的用法
+-->
 <template>
 	<view>
 		<page-head title="swiper,可滑动视图"></page-head>

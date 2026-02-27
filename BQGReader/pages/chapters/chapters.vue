@@ -1,5 +1,10 @@
+<!--
+  章节目录页 chapters.vue
+  - 显示书籍章节列表，支持跳转到指定章节阅读
+  - 加入书架、已读/未读标记
+-->
 <template>
-    <view class="page">
+    <view :class="['page', { 'night-mode': isNightMode }]">
       <view class="book-info">
         <text class="book-title">{{ title }}</text>
         <text class="book-author">{{ author }}</text>
@@ -15,12 +20,23 @@
   
       <view v-if="loading" class="loading">加载中...</view>
   
-      <scroll-view v-else scroll-y class="list">
+      <scroll-view
+        v-else
+        scroll-y
+        class="list"
+        :scroll-into-view="scrollIntoViewId"
+        scroll-with-animation
+      >
         <view
           v-for="chapter in chapters"
           :key="chapter.index"
+          :id="`chapter-${chapter.index}`"
           class="chapter-item"
-          :class="{ 'read': chapter.index <= lastChapterNum, 'current': chapter.index === lastChapterNum }"
+          :class="{
+            read: isChapterRead(chapter.index),
+            current: chapter.index === lastChapterNum,
+            unread: !isChapterRead(chapter.index)
+          }"
           @click="goRead(chapter)"
         >
           <text class="chapter-text">{{ chapter.index }}. {{ chapter.title }}</text>
@@ -30,9 +46,10 @@
     </view>
   </template>
   
-  <script setup>
-  import { ref } from 'vue'
-  import { onLoad, onUnload } from '@dcloudio/uni-app'
+<script setup>
+import { ref, nextTick } from 'vue'
+  import { onLoad, onShow, onUnload } from '@dcloudio/uni-app'
+  import { useStore } from 'vuex'
   
   const bookId = ref('')
   const title = ref('')
@@ -40,6 +57,14 @@
   const chapters = ref([])
   const loading = ref(false)
   const lastChapterNum = ref(0) // 最后阅读的章节号
+  const scrollIntoViewId = ref('') // 精确滚动到的章节 id
+  const readChapterMap = ref({}) // 已阅读章节的映射：{ index: true }
+  const isNightMode = ref(false)
+  const store = useStore()
+
+  const isChapterRead = (index) => {
+    return !!readChapterMap.value[index]
+  }
   let navigateTimer = null // 导航定时器
   
   onLoad((options) => {
@@ -51,6 +76,22 @@
       fetchChapters()
     }
   })
+
+  // 页面显示时，同步全局主题到目录页
+  onShow(() => {
+    try {
+      const night = uni.getStorageSync('reader_nightMode')
+      if (night === '1') {
+        isNightMode.value = true
+        store.commit('setTheme', 'dark')
+      } else if (night === '0') {
+        isNightMode.value = false
+        store.commit('setTheme', 'light')
+      }
+    } catch (e) {
+      console.error('加载夜间模式失败', e)
+    }
+  })
   
   // 加载最后阅读的章节
   const loadLastReadChapter = () => {
@@ -58,8 +99,23 @@
       const data = uni.getStorageSync('bookshelf') || '[]'
       const books = JSON.parse(data)
       const book = books.find(b => b.id === bookId.value)
-      if (book && book.lastChapterNum) {
-        lastChapterNum.value = parseInt(book.lastChapterNum)
+      if (book) {
+        if (book.lastChapterNum) {
+          lastChapterNum.value = parseInt(book.lastChapterNum)
+        }
+        // 读取已读章节列表（仅标记真实读过的章节）
+        if (Array.isArray(book.readChapters)) {
+          const map = {}
+          book.readChapters.forEach(num => {
+            const idx = parseInt(num)
+            if (!isNaN(idx)) {
+              map[idx] = true
+            }
+          })
+          readChapterMap.value = map
+        } else {
+          readChapterMap.value = {}
+        }
       }
     } catch (e) {
       console.error('加载阅读进度失败', e)
@@ -78,6 +134,19 @@
           title: t,
           index: i + 1
         }))
+
+        // 目录打开时，精确将当前阅读章节滚动到视野内
+        nextTick(() => {
+          if (lastChapterNum.value > 0) {
+            // 为确保触发滚动，先清空再设置
+            scrollIntoViewId.value = ''
+            nextTick(() => {
+              scrollIntoViewId.value = `chapter-${lastChapterNum.value}`
+            })
+          } else {
+            scrollIntoViewId.value = ''
+          }
+        })
       },
       fail: (err) => {
         console.error('获取章节失败', err)
@@ -139,6 +208,24 @@
         books[index].lastChapter = chapter.title
         books[index].lastChapterNum = chapter.index
         books[index].lastReadTime = Date.now()
+        // 维护已读章节列表（只把真正点进去阅读的章节记为已读）
+        const existing = Array.isArray(books[index].readChapters)
+          ? books[index].readChapters
+          : []
+        if (!existing.includes(chapter.index)) {
+          existing.push(chapter.index)
+        }
+        books[index].readChapters = existing
+        // 同步更新内存中的已读映射
+        readChapterMap.value = {
+          ...readChapterMap.value,
+          [chapter.index]: true
+        }
+        // 同步更新内存中的已读映射
+        readChapterMap.value = {
+          ...readChapterMap.value,
+          [chapter.index]: true
+        }
         // 计算阅读进度百分比
         if (chapters.value.length > 0) {
           const progress = Math.round((chapter.index / chapters.value.length) * 100)
@@ -280,6 +367,7 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
+  transition: background-color 0.15s ease, transform 0.1s ease;
   }
   
   .chapter-item:last-child {
@@ -289,17 +377,27 @@
   .chapter-text {
     flex: 1;
     font-size: 14px;
-    color: #111827;
+  color: #6b7280; /* 默认作为未读颜色：偏灰 */
   }
   
-  .chapter-item.read .chapter-text {
-    color: #6b7280;
+.chapter-item.read .chapter-text {
+  /* 已读：颜色更深一些，看起来更“点亮”过 */
+  color: #111827;
   }
   
   .chapter-item.current .chapter-text {
-    color: #6b7280;
+  color: #111827;
     font-weight: 600;
   }
+
+.chapter-item.current {
+  background-color: #f3f4ff;
+}
+
+.chapter-item.unread .chapter-text {
+  /* 未读：保持偏灰，和已读区分开 */
+  color: #9ca3af;
+}
 
   .chapter-badge {
     font-size: 12px;
@@ -308,5 +406,62 @@
     padding: 2px 8px;
     border-radius: 10px;
     margin-left: 8px;
+  }
+
+  /* 夜间模式整体配色 */
+  .page.night-mode {
+    background: #111827;
+  }
+
+  .page.night-mode .book-info {
+    background-color: #1f2933;
+    border-color: rgba(15, 23, 42, 0.4);
+  }
+
+  .page.night-mode .book-title {
+    color: #e5e7eb;
+  }
+
+  .page.night-mode .book-author {
+    color: #9ca3af;
+  }
+
+  .page.night-mode .action-btn {
+    background-color: #4b5563;
+  }
+
+  .page.night-mode .action-btn.added {
+    background-color: #374151;
+  }
+
+  .page.night-mode .action-btn text {
+    color: #e5e7eb;
+  }
+
+  .page.night-mode .loading {
+    color: #9ca3af;
+  }
+
+  .page.night-mode .chapter-item {
+    background-color: #1f2933;
+    border-bottom-color: #374151;
+  }
+
+  .page.night-mode .chapter-item.read .chapter-text,
+  .page.night-mode .chapter-item.current .chapter-text {
+    color: #e5e7eb;
+  }
+
+  .page.night-mode .chapter-item.unread .chapter-text {
+    color: #6b7280;
+  }
+
+  .page.night-mode .chapter-item.current {
+    background-color: #111827;
+  }
+
+  .page.night-mode .chapter-badge {
+    background-color: #374151;
+    color: #e5e7eb;
   }
   </style>

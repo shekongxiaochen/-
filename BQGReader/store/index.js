@@ -23,6 +23,8 @@ const store = createStore({
 		activeOpen: '',
 		menu: [],
 		univerifyErrorMsg: '',
+		// 全局主题：'light' | 'dark'
+		theme: 'light',
 		// vuex测试例使用
 		username: "foo",
 		sex: "男",
@@ -64,6 +66,9 @@ const store = createStore({
 		setMenu(state, menu) {
 			state.menu = menu
 		},
+		setTheme(state, theme) {
+			state.theme = theme === 'dark' ? 'dark' : 'light'
+		},
 		setUniverifyLogin(state, payload) {
 			typeof payload !== 'boolean' ? payload = !!payload : '';
 			state.isUniverifyLogin = payload;
@@ -85,6 +90,9 @@ const store = createStore({
 	getters: {
 		currentColor(state) {
 			return state.colorList[state.colorIndex]
+		},
+		isDarkTheme(state) {
+			return state.theme === 'dark'
 		},
 		// vuex测试例使用
 		doubleAge(state) {

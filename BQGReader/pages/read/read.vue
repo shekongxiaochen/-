@@ -1,199 +1,698 @@
+<!--
+  阅读页 read.vue
+  - 正文展示、翻页（左/右点击、滑动手势）
+  - 目录、字号、夜间模式、全屏
+  - 章节加载与缓存、阅读进度持久化
+-->
 <template>
-    <view class="page">
+    <view :class="['page', { 'night-mode': isNightMode }]">
       <view v-if="loading" class="loading">加载中...</view>
   
-      <scroll-view v-else scroll-y class="content-scroll" :scroll-top="scrollTop" @scroll="onScroll">
-        <view class="chapter-header">
-          <text class="chapter-title">{{ title }}</text>
+      <view v-else class="content-container">
+        <!-- 顶部预留出状态栏高度的空白区域，背景与页面一致 -->
+        <view class="status-bar-spacer" :style="{ height: statusBarHeight + 'px' }"></view>
+
+        <view class="page-content" :style="{ height: pageHeight + 'px' }">
+          <view class="content-wrapper" :class="{ 'page-transition': isPageTransitioning }">
+            <!-- 章节标题 + 夜间按钮 同一行 -->
+            <view class="chapter-header-row">
+              <view class="chapter-title-small">{{ currentChapterTitle }}</view>
+              <view class="top-btn" @click.stop="toggleNightMode">
+                <text>{{ isNightMode ? '日间' : '夜间' }}</text>
+              </view>
+            </view>
+            <text class="content-text" :style="{ fontSize: readerFontSize + 'px' }">{{ currentPageContent }}</text>
+
+            <!-- 左下角时间（不占正文布局，覆盖在内容盒子里） -->
+            <view class="read-clock">
+              <text class="read-clock-text">{{ currentTime }}</text>
+            </view>
+          </view>
         </view>
-        <text class="content-text">
-          {{ content }}
-        </text>
-      </scroll-view>
+        
+        <!-- 左中右三个点击区域 -->
+        <view class="click-area left-area" @touchstart="touchHandlers.onTouchStart" @touchmove="touchHandlers.onTouchMove" @touchend="touchHandlers.onLeftTouchEnd"></view>
+        <view class="click-area center-area" @touchstart="touchHandlers.onTouchStart" @touchmove="touchHandlers.onTouchMove" @touchend="touchHandlers.onCenterTouchEnd"></view>
+        <view class="click-area right-area" @touchstart="touchHandlers.onTouchStart" @touchmove="touchHandlers.onTouchMove" @touchend="touchHandlers.onRightTouchEnd"></view>
+      </view>
       
-      <view class="chapter-nav">
-        <view class="nav-btn" :class="{ disabled: !hasPrevChapter }" @click="goPrevChapter">
-          <text>上一章</text>
+      <!-- 底部弹出菜单 -->
+      <view class="bottom-menu" v-if="showMenu" @click.stop>
+        <view class="menu-overlay" @click="closeMenu"></view>
+        <!-- 顶部返回 + 书名栏（随菜单一起出现，背景延伸进系统状态栏区域，文字避开状态栏） -->
+        <view class="top-menu-bar" :style="{ paddingTop: statusBarHeight + 'px' }">
+          <view class="top-menu-back" @click.stop="goBack">
+            <text class="top-menu-back-arrow">←</text>
+          </view>
+          <view class="top-menu-title">
+            <text class="top-menu-title-text">{{ bookTitle }}</text>
+          </view>
         </view>
-        <view class="nav-btn" @click="goChapters">
-          <text>目录</text>
-        </view>
-        <view class="nav-btn" :class="{ disabled: !hasNextChapter }" @click="goNextChapter">
-          <text>下一章</text>
+        <view class="menu-content">
+          <!-- 下排功能按钮，模仿阅读器底部工具栏布局 -->
+          <view class="menu-row">
+            <view class="menu-item" @click="goChapters">
+              <text class="menu-item-label">目录</text>
+            </view>
+            <view class="menu-item" @click="openFontSizeSheet">
+              <text class="menu-item-label">字号</text>
+            </view>
+          </view>
         </view>
       </view>
     </view>
   </template>
   
   <script setup>
-  import { ref, computed } from 'vue'
+  import { ref } from 'vue'
   import { onLoad, onShow, onHide, onUnload } from '@dcloudio/uni-app'
+  import { formatParagraphs } from '@/utils/reader/paragraphFormat.js'
+  import { paginateContent as paginateContentImpl } from '@/utils/reader/pagination.js'
+  import { enterFullscreenReading, exitFullscreenReading } from '@/utils/reader/fullscreen.js'
+  import { loadLocalChapterCache, saveLocalChapterCache } from '@/utils/reader/chapterCache.js'
+  import { cleanChapterContent } from '@/utils/reader/contentClean.js'
+  import {
+    loadPageIndex as loadPageIndexImpl,
+    savePageIndex as savePageIndexImpl,
+    saveReadingProgress as saveReadingProgressImpl
+  } from '@/utils/reader/readerStorage.js'
+  import { fetchChapterList, fetchChapterContent } from '@/utils/reader/chapterApi.js'
+  import { createTouchHandlers } from '@/utils/reader/touchHandler.js'
   
   const bookId = ref('')
-  const chapterNum = ref('')
-  const title = ref('')
-  const content = ref('')
+  const currentChapterNum = ref('') // 当前章节号
+  const currentChapterTitle = ref('') // 当前章节标题
   const loading = ref(false)
   const bookTitle = ref('')
   const bookAuthor = ref('')
   const chapters = ref([])
   const totalChapters = ref(0)
-  const scrollTop = ref(0)
-  const lastScrollTop = ref(0) // 上次阅读的滚动位置
-  let saveTimer = null // 防抖定时器
-  let scrollPositionTimer = null // 滚动位置恢复定时器
-  let contentLoadTimer = null // 内容加载定时器
+  // 阅读字号（可调整）
+  const readerFontSize = ref(17)
+  // 夜间模式
+  const isNightMode = ref(false)
+  // 是否已经用本地缓存/已有内容渲染过（用于避免每次进来都显示“加载中”遮住内容）
+  const hasDisplayedContent = ref(false)
+  // 左下角时钟
+  const currentTime = ref('')
+  let clockTimer = null
+  
+  // 分页相关
+  const currentPageIndex = ref(0) // 当前页索引（在当前章节内）
+  const totalPages = ref(0) // 当前章节总页数
+  const currentPageContent = ref('') // 当前页显示的内容
+  const pageHeight = ref(0) // 每页的高度（扣掉顶部预留区和底部安全区）
+  const statusBarHeight = ref(0) // 顶部预留给状态栏的高度
+  const showMenu = ref(false) // 是否显示底部菜单
+  const isPageTransitioning = ref(false) // 是否正在翻页动画中
+  
+  // 章节缓存（滑动窗口，最多3章）
+  const chapterCache = ref({}) // { chapterNum: { content, pages, pageIndex } }
+  const cacheWindow = ref({ prev: null, current: null, next: null }) // 缓存窗口
+  
+  let systemInfo = null
   
   onLoad((options) => {
     bookId.value = options.bookId || ''
-    chapterNum.value = options.chapterNum || ''
-    title.value = decodeURIComponent(options.title || '')
+    currentChapterNum.value = options.chapterNum || ''
+    currentChapterTitle.value = decodeURIComponent(options.title || '')
     bookTitle.value = decodeURIComponent(options.bookTitle || '')
     bookAuthor.value = decodeURIComponent(options.bookAuthor || '')
-    if (bookId.value && chapterNum.value) {
+    
+    // 获取系统信息，计算页面高度
+    systemInfo = uni.getSystemInfoSync()
+    calculatePageHeight()
+    // 加载已保存的字号
+    try {
+      const savedFontSize = uni.getStorageSync('reader_fontSize')
+      if (savedFontSize !== null && savedFontSize !== undefined && savedFontSize !== '') {
+        const parsed = parseInt(savedFontSize)
+        if (!isNaN(parsed) && parsed > 10 && parsed < 40) {
+          readerFontSize.value = parsed
+        }
+      }
+    } catch (e) {
+      console.error('加载字号失败', e)
+    }
+    // 加载夜间模式开关
+    try {
+      const night = uni.getStorageSync('reader_nightMode')
+      if (night === '1') {
+        isNightMode.value = true
+      } else if (night === '0') {
+        isNightMode.value = false
+      }
+    } catch (e) {
+      console.error('加载夜间模式失败', e)
+    }
+    
+    if (bookId.value && currentChapterNum.value) {
+      // 先尝试从本地缓存直接渲染，减少首次等待
+      tryDisplayFromLocalCache()
       fetchChapters()
-      // 加载上次的滚动位置
-      loadScrollPosition()
-      // 立即保存进度（确保从目录页跳转过来时进度立即更新）
-      saveReadingProgress()
-      fetchContent()
     }
   })
+
+  const pad2 = (n) => String(n).padStart(2, '0')
+  const updateClock = () => {
+    const d = new Date()
+    currentTime.value = `${pad2(d.getHours())}:${pad2(d.getMinutes())}`
+  }
+
+  // 分页包装：传入当前屏幕/字号
+  const paginateContent = (text) =>
+    paginateContentImpl(text, {
+      systemInfo,
+      pageHeight: pageHeight.value,
+      fontSize: readerFontSize.value || 17
+    })
+
+  // 从本地缓存预热某一章到内存缓存（chapterCache），用于跨章秒开
+  const primeChapterFromLocalCache = (chapterNum) => {
+    if (!chapterNum || !bookId.value) return false
+    if (chapterCache.value[chapterNum] && chapterCache.value[chapterNum].pages?.length) {
+      return true
+    }
+
+    const local = loadLocalChapterCache(bookId.value, chapterNum)
+    if (!local || !local.content) return false
+
+    const pages = paginateContent(local.content)
+    const savedPageIndex = loadPageIndexImpl(bookId.value, chapterNum)
+    let fixedPageIndex = savedPageIndex
+    if (!Number.isFinite(fixedPageIndex) || fixedPageIndex < 0) {
+      fixedPageIndex = 0
+    }
+    if (pages.length > 0 && fixedPageIndex > pages.length - 1) {
+      fixedPageIndex = pages.length - 1
+    }
+
+    // 章节标题优先使用目录里的（如果已加载），否则退回本地缓存里的
+    const chapter = chapters.value.find(c => c.index === chapterNum)
+    const chapterTitle = chapter ? chapter.title : (local.title || '')
+
+    chapterCache.value[chapterNum] = {
+      content: local.content,
+      pages,
+      pageIndex: fixedPageIndex,
+      title: chapterTitle
+    }
+    return true
+  }
+
+  // 尝试从本地缓存直接展示当前章节（无需等待网络）
+  const tryDisplayFromLocalCache = () => {
+    const chapterNum = parseInt(currentChapterNum.value)
+    if (!bookId.value || !chapterNum) return
+
+    // 提前设置 current，避免 displayCurrentChapter 取不到
+    cacheWindow.value = {
+      prev: null,
+      current: chapterNum,
+      next: null
+    }
+
+    const ok = primeChapterFromLocalCache(chapterNum)
+    if (!ok) return
+
+    // 优先使用路由带入的标题
+    if (chapterCache.value[chapterNum]) {
+      chapterCache.value[chapterNum].title =
+        currentChapterTitle.value || chapterCache.value[chapterNum].title
+    }
+
+    displayCurrentChapter()
+    hasDisplayedContent.value = true
+  }
   
-  // 获取章节列表
-  const fetchChapters = () => {
-    uni.request({
-      url: 'https://apibi.cc/api/booklist',
-      method: 'GET',
-      data: { id: bookId.value },
+  // 计算每页的高度（不包含底部导航栏，因为已经删除了）
+  const calculatePageHeight = () => {
+    if (!systemInfo) {
+      systemInfo = uni.getSystemInfoSync()
+    }
+    const safeAreaBottom = systemInfo.safeAreaInsets ? systemInfo.safeAreaInsets.bottom : 0
+    // 顶部预留高度：优先使用 statusBarHeight，其次使用 safeAreaInsets.top
+    const topSafe =
+      (typeof systemInfo.statusBarHeight === 'number'
+        ? systemInfo.statusBarHeight
+        : systemInfo.safeAreaInsets
+        ? systemInfo.safeAreaInsets.top || 0
+        : 0) || 0
+    statusBarHeight.value = topSafe
+    // 计算可用高度：屏幕高度 - 顶部预留区 - 底部安全区域
+    pageHeight.value = systemInfo.windowHeight - safeAreaBottom - topSafe
+  }
+  
+  // 初始化缓存窗口
+  const initCacheWindow = () => {
+    const currentNum = parseInt(currentChapterNum.value)
+    const prevNum = currentNum > 1 ? currentNum - 1 : null
+    const nextNum = currentNum < totalChapters.value ? currentNum + 1 : null
+    
+    cacheWindow.value = {
+      prev: prevNum,
+      current: currentNum,
+      next: nextNum
+    }
+
+    // 先用本地缓存预热当前/前/后章节，保证跨章时尽量“秒开”
+    primeChapterFromLocalCache(currentNum)
+    if (prevNum) primeChapterFromLocalCache(prevNum)
+    if (nextNum) primeChapterFromLocalCache(nextNum)
+    
+    // 加载缓存窗口内的所有章节
+    loadCacheWindow()
+  }
+  
+  // 加载缓存窗口内的章节
+  const loadCacheWindow = async () => {
+    // 如果已经用本地缓存展示过内容，就不要再用“加载中”遮住阅读页面
+    const shouldShowLoading = !hasDisplayedContent.value
+    if (shouldShowLoading) {
+      loading.value = true
+    }
+    
+    const loadPromises = []
+    
+    // 加载当前章：即使本地已有缓存，也强制刷新一次，确保内容最新
+    if (cacheWindow.value.current) {
+      loadPromises.push(loadChapter(cacheWindow.value.current, { forceRefresh: true }))
+    }
+    
+    // 加载上一章（如果存在且未缓存）
+    if (cacheWindow.value.prev && !chapterCache.value[cacheWindow.value.prev]) {
+      loadPromises.push(loadChapter(cacheWindow.value.prev))
+    }
+    
+    // 加载下一章（如果存在且未缓存）
+    if (cacheWindow.value.next && !chapterCache.value[cacheWindow.value.next]) {
+      loadPromises.push(loadChapter(cacheWindow.value.next))
+    }
+    
+    try {
+      await Promise.all(loadPromises)
+      // 加载完成后，显示当前章节
+      displayCurrentChapter()
+    } catch (error) {
+      console.error('加载章节失败', error)
+      uni.showToast({ title: '加载失败', icon: 'none' })
+    } finally {
+      if (shouldShowLoading) {
+        loading.value = false
+      }
+    }
+  }
+  
+  // 加载单个章节
+  const loadChapter = (chapterNum, options = {}) => {
+    return fetchChapterContent(bookId.value, chapterNum)
+      .then((rawTxt) => {
+        let txt = rawTxt || ''
+        txt = cleanChapterContent(txt)
+        txt = formatParagraphs(txt)
+        const pages = paginateContent(txt)
+        const chapter = chapters.value.find((c) => c.index === chapterNum)
+        const chapterTitle = chapter ? chapter.title : ''
+        const isCurrentChapter = cacheWindow.value.current === chapterNum
+        const basePageIndex = isCurrentChapter ? currentPageIndex.value : loadPageIndexImpl(bookId.value, chapterNum)
+        let fixedPageIndex = basePageIndex
+        if (!Number.isFinite(fixedPageIndex) || fixedPageIndex < 0) fixedPageIndex = 0
+        if (pages.length > 0 && fixedPageIndex > pages.length - 1) fixedPageIndex = pages.length - 1
+
+        chapterCache.value[chapterNum] = {
+          content: txt,
+          pages,
+          pageIndex: fixedPageIndex,
+          title: chapterTitle
+        }
+        saveLocalChapterCache(bookId.value, chapterNum, txt, chapterTitle)
+      })
+      .catch((err) => {
+        console.error('获取章节内容失败', err)
+        throw err
+      })
+  }
+  
+  // 重新按照当前字号为所有已缓存章节重新分页
+  const recalcPagesForAllCachedChapters = () => {
+    const cache = chapterCache.value
+    const keys = Object.keys(cache)
+    keys.forEach((key) => {
+      const numKey = Number(key)
+      const cached = cache[numKey]
+      if (!cached || !cached.content) return
+      const newPages = paginateContent(cached.content)
+      let newIndex = cached.pageIndex || 0
+      if (newPages.length === 0) {
+        cached.pages = ['']
+        cached.pageIndex = 0
+        return
+      }
+      if (newIndex < 0) newIndex = 0
+      if (newIndex > newPages.length - 1) {
+        newIndex = newPages.length - 1
+      }
+      cached.pages = newPages
+      cached.pageIndex = newIndex
+    })
+    // 重新展示当前章节
+    displayCurrentChapter()
+  }
+
+  // 打开字号选择菜单
+  const openFontSizeSheet = () => {
+    const sizeOptions = [15, 17, 19, 21]
+    const labels = ['小', '中', '大', '特大'].map((label, idx) => {
+      return `${label}（${sizeOptions[idx]}px）`
+    })
+
+    uni.showActionSheet({
+      itemList: labels,
       success: (res) => {
-        const list = res.data && res.data.list ? res.data.list : []
-        chapters.value = list.map((t, i) => ({
-          title: t,
-          index: i + 1
-        }))
-        totalChapters.value = chapters.value.length
-        // 获取章节列表后立即保存进度（确保进度百分比正确）
-        saveReadingProgress()
-      },
-      fail: (err) => {
-        console.error('获取章节列表失败', err)
+        const index = res.tapIndex
+        if (index >= 0 && index < sizeOptions.length) {
+          const newSize = sizeOptions[index]
+          if (newSize !== readerFontSize.value) {
+            readerFontSize.value = newSize
+            try {
+              uni.setStorageSync('reader_fontSize', String(newSize))
+            } catch (e) {
+              console.error('保存字号失败', e)
+            }
+            // 按新字号重新分页
+            recalcPagesForAllCachedChapters()
+          }
+        }
       }
     })
   }
-  
-  // 滚动事件（带防抖保存）
-  const onScroll = (e) => {
-    scrollTop.value = e.detail.scrollTop
-    // 防抖保存滚动位置（每2秒保存一次）
-    if (saveTimer) {
-      clearTimeout(saveTimer)
-    }
-    saveTimer = setTimeout(() => {
-      saveScrollPosition()
-      saveReadingProgress()
-    }, 2000)
+
+  // 打开/关闭菜单时同步切换系统栏显示
+  const openMenu = () => {
+    showMenu.value = true
+    exitFullscreenReading()
   }
-  
-  // 加载上次的滚动位置
-  const loadScrollPosition = () => {
+
+  const closeMenu = () => {
+    showMenu.value = false
+    enterFullscreenReading()
+  }
+
+  // 返回上一页/书架
+  const goBack = () => {
     try {
-      const key = `scroll_${bookId.value}_${chapterNum.value}`
-      const saved = uni.getStorageSync(key)
-      if (saved) {
-        lastScrollTop.value = parseInt(saved) || 0
-        // 延迟设置滚动位置，等待内容加载完成
-        if (scrollPositionTimer) {
-          clearTimeout(scrollPositionTimer)
-        }
-        scrollPositionTimer = setTimeout(() => {
-          scrollTop.value = lastScrollTop.value
-          scrollPositionTimer = null
-        }, 500)
-      }
+      uni.navigateBack()
     } catch (e) {
-      console.error('加载滚动位置失败', e)
+      console.error('返回失败', e)
     }
   }
-  
-  // 保存滚动位置
-  const saveScrollPosition = () => {
+
+  // 切换夜间/日间模式
+  const toggleNightMode = () => {
+    isNightMode.value = !isNightMode.value
     try {
-      const key = `scroll_${bookId.value}_${chapterNum.value}`
-      uni.setStorageSync(key, scrollTop.value.toString())
-      // 定期清理旧的滚动位置数据，防止内存堆积
-      // 只保留最近50个章节的滚动位置
-      cleanupOldScrollPositions()
+      uni.setStorageSync('reader_nightMode', isNightMode.value ? '1' : '0')
     } catch (e) {
-      console.error('保存滚动位置失败', e)
+      console.error('保存夜间模式失败', e)
     }
   }
-  
-  // 清理旧的滚动位置数据，防止本地存储无限增长
-  const cleanupOldScrollPositions = () => {
-    try {
-      // 获取所有本地存储的key
-      const storageInfo = uni.getStorageInfoSync()
-      const scrollKeys = storageInfo.keys.filter(key => key.startsWith('scroll_'))
-      
-      // 如果滚动位置数据超过50个，清理最旧的
-      if (scrollKeys.length > 50) {
-        // 按时间戳排序（这里简化处理，按key排序后删除最旧的）
-        // 实际应该按访问时间排序，但为了简化，我们按数量限制
-        const keysToDelete = scrollKeys.slice(0, scrollKeys.length - 50)
-        keysToDelete.forEach(key => {
-          try {
-            uni.removeStorageSync(key)
-          } catch (e) {
-            // 忽略删除失败的情况
-          }
-        })
-      }
-    } catch (e) {
-      // 清理失败不影响主流程
-      console.warn('清理旧滚动位置数据失败', e)
-    }
-  }
-  
-  // 计算是否有上一章/下一章
-  const hasPrevChapter = computed(() => {
-    return parseInt(chapterNum.value) > 1
-  })
-  
-  const hasNextChapter = computed(() => {
-    return parseInt(chapterNum.value) < totalChapters.value
-  })
-  
-  // 上一章
-  const goPrevChapter = () => {
-    if (!hasPrevChapter.value) return
-    const prevNum = parseInt(chapterNum.value) - 1
-    const prevChapter = chapters.value.find(c => c.index === prevNum)
-    if (prevChapter) {
-      const ctitle = encodeURIComponent(prevChapter.title || '')
-      const btitle = encodeURIComponent(bookTitle.value || '')
-      const bauthor = encodeURIComponent(bookAuthor.value || '')
-      uni.redirectTo({
-        url: `/pages/read/read?bookId=${bookId.value}&chapterNum=${prevNum}&title=${ctitle}&bookTitle=${btitle}&bookAuthor=${bauthor}`
-      })
-    }
-  }
-  
-  // 下一章
-  const goNextChapter = () => {
-    if (!hasNextChapter.value) {
-      uni.showToast({ title: '已经是最后一章了', icon: 'none' })
+
+  // 显示当前章节
+  const displayCurrentChapter = () => {
+    const chapterNum = cacheWindow.value.current
+    const cached = chapterCache.value[chapterNum]
+    
+    if (!cached) {
       return
     }
-    const nextNum = parseInt(chapterNum.value) + 1
-    const nextChapter = chapters.value.find(c => c.index === nextNum)
-    if (nextChapter) {
-      const ctitle = encodeURIComponent(nextChapter.title || '')
-      const btitle = encodeURIComponent(bookTitle.value || '')
-      const bauthor = encodeURIComponent(bookAuthor.value || '')
-      uni.redirectTo({
-        url: `/pages/read/read?bookId=${bookId.value}&chapterNum=${nextNum}&title=${ctitle}&bookTitle=${btitle}&bookAuthor=${bauthor}`
-      })
+    
+    currentChapterTitle.value = cached.title
+    totalPages.value = cached.pages.length
+
+    // 旧版本可能保存了越界页码；分页算法变化时也可能导致越界，这里统一修正
+    let fixedIndex = cached.pageIndex
+    if (!Number.isFinite(fixedIndex) || fixedIndex < 0) {
+      fixedIndex = 0
+    }
+    if (cached.pages.length > 0 && fixedIndex > cached.pages.length - 1) {
+      fixedIndex = cached.pages.length - 1
+    }
+    currentPageIndex.value = fixedIndex
+    cached.pageIndex = fixedIndex
+    
+    if (cached.pages.length > 0 && currentPageIndex.value >= 0 && currentPageIndex.value < cached.pages.length) {
+      currentPageContent.value = cached.pages[currentPageIndex.value]
+    } else {
+      currentPageContent.value = ''
+    }
+    
+    // 保存进度
+    savePageIndex()
+    saveReadingProgress()
+  }
+  
+  // 滑动窗口：移动到下一章
+  const slideWindowToNext = (skipDisplay = false) => {
+    const oldPrev = cacheWindow.value.prev
+    const oldCurrent = cacheWindow.value.current
+    const oldNext = cacheWindow.value.next
+    
+    // 释放旧的上一章缓存
+    if (oldPrev && chapterCache.value[oldPrev]) {
+      delete chapterCache.value[oldPrev]
+    }
+    
+    // 窗口向前滑动
+    cacheWindow.value = {
+      prev: oldCurrent,
+      current: oldNext,
+      next: oldNext && oldNext < totalChapters.value ? oldNext + 1 : null
+    }
+
+    // 先从本地缓存预热“新当前章”，保证跨章秒开
+    if (cacheWindow.value.current) {
+      primeChapterFromLocalCache(cacheWindow.value.current)
+    }
+    // 也预热新的下一章（如果有）
+    if (cacheWindow.value.next) {
+      primeChapterFromLocalCache(cacheWindow.value.next)
+    }
+
+    // 如果已经有本地缓存可用，先直接展示（不等网络）
+    if (!skipDisplay) {
+      displayCurrentChapter()
+    }
+    
+    // 后台刷新当前章与下一章（如果存在），保持最新；不阻塞“秒开”
+    const currentNum = cacheWindow.value.current
+    const nextNum = cacheWindow.value.next
+
+    const refreshPromises = []
+    if (currentNum) {
+      refreshPromises.push(loadChapter(currentNum, { forceRefresh: true }))
+    }
+    if (nextNum) {
+      refreshPromises.push(loadChapter(nextNum, { forceRefresh: true }))
+    }
+
+    // 如果当前章已经有内容（来自本地缓存），立即 resolve；
+    // 否则只能等待网络回来才能继续（例如 goNextPage 需要 pages）
+    if (currentNum && chapterCache.value[currentNum]?.pages?.length) {
+      Promise.all(refreshPromises).catch(() => {})
+      return Promise.resolve()
+    }
+
+    return Promise.all(refreshPromises).then(() => {})
+  }
+  
+  // 滑动窗口：移动到上一章
+  const slideWindowToPrev = (skipDisplay = false) => {
+    const oldPrev = cacheWindow.value.prev
+    const oldCurrent = cacheWindow.value.current
+    const oldNext = cacheWindow.value.next
+    
+    // 释放旧的下一章缓存
+    if (oldNext && chapterCache.value[oldNext]) {
+      delete chapterCache.value[oldNext]
+    }
+    
+    // 窗口向后滑动
+    cacheWindow.value = {
+      prev: oldPrev && oldPrev > 1 ? oldPrev - 1 : null,
+      current: oldPrev,
+      next: oldCurrent
+    }
+
+    // 先从本地缓存预热“新当前章”，保证跨章秒开
+    if (cacheWindow.value.current) {
+      primeChapterFromLocalCache(cacheWindow.value.current)
+    }
+    // 也预热新的上一章（如果有）
+    if (cacheWindow.value.prev) {
+      primeChapterFromLocalCache(cacheWindow.value.prev)
+    }
+
+    // 如果已经有本地缓存可用，先直接展示（不等网络）
+    if (!skipDisplay) {
+      displayCurrentChapter()
+    }
+    
+    // 后台刷新当前章与上一章（如果存在），保持最新；不阻塞“秒开”
+    const currentNum = cacheWindow.value.current
+    const prevNum = cacheWindow.value.prev
+
+    const refreshPromises = []
+    if (currentNum) {
+      refreshPromises.push(loadChapter(currentNum, { forceRefresh: true }))
+    }
+    if (prevNum) {
+      refreshPromises.push(loadChapter(prevNum, { forceRefresh: true }))
+    }
+
+    // 如果当前章已经有内容（来自本地缓存），立即 resolve；
+    // 否则只能等待网络回来才能继续（例如 goPrevPage 需要 pages）
+    if (currentNum && chapterCache.value[currentNum]?.pages?.length) {
+      Promise.all(refreshPromises).catch(() => {})
+      return Promise.resolve()
+    }
+
+    return Promise.all(refreshPromises).then(() => {})
+  }
+  
+  // 获取章节列表
+  const fetchChapters = () => {
+    fetchChapterList(bookId.value).then(({ list }) => {
+      chapters.value = list.map((t, i) => ({ title: t, index: i + 1 }))
+      totalChapters.value = chapters.value.length
+      initCacheWindow()
+    }).catch((err) => {
+      console.error('获取章节列表失败', err)
+    })
+  }
+
+  // 保存当前页索引（封装调用）
+  const savePageIndex = () => {
+    const chapterNum = cacheWindow.value.current
+    if (!chapterNum) return
+    savePageIndexImpl(bookId.value, chapterNum, currentPageIndex.value)
+    if (chapterCache.value[chapterNum]) {
+      chapterCache.value[chapterNum].pageIndex = currentPageIndex.value
+    }
+  }
+
+  // 保存阅读进度（封装调用）
+  const saveReadingProgress = () => {
+    const chapterNum = cacheWindow.value.current
+    const cached = chapterCache.value[chapterNum]
+    if (!chapterNum || !cached) return
+    saveReadingProgressImpl(bookId.value, {
+      chapterNum,
+      chapterTitle: cached.title,
+      totalChapters: totalChapters.value
+    })
+  }
+  
+  // 上一页（同一章节内，或跨章节）
+  const goPrevPage = () => {
+    if (isPageTransitioning.value) return // 如果正在动画中，不响应
+    
+    const chapterNum = cacheWindow.value.current
+    const cached = chapterCache.value[chapterNum]
+    
+    if (!cached) return
+    
+    // 开始翻页动画
+    isPageTransitioning.value = true
+    
+    if (currentPageIndex.value > 0) {
+      // 同一章节内的上一页
+      setTimeout(() => {
+        currentPageIndex.value--
+        currentPageContent.value = cached.pages[currentPageIndex.value]
+        savePageIndex()
+        saveReadingProgress()
+        // 结束动画
+        setTimeout(() => {
+          isPageTransitioning.value = false
+        }, 50)
+      }, 150)
+    } else {
+      // 当前章节第一页，跳转到上一章的最后一页
+      if (cacheWindow.value.prev) {
+        setTimeout(() => {
+          slideWindowToPrev(true).then(() => {
+            // 窗口滑动完成后，跳转到上一章的最后一页
+            const prevCached = chapterCache.value[cacheWindow.value.current]
+            if (prevCached && prevCached.pages.length > 0) {
+              currentPageIndex.value = prevCached.pages.length - 1
+              currentPageContent.value = prevCached.pages[currentPageIndex.value]
+              totalPages.value = prevCached.pages.length
+              currentChapterTitle.value = prevCached.title
+              savePageIndex()
+              saveReadingProgress()
+            }
+            // 结束动画
+            setTimeout(() => {
+              isPageTransitioning.value = false
+            }, 50)
+          })
+        }, 150)
+      } else {
+        isPageTransitioning.value = false
+        uni.showToast({ title: '已经是第一章第一页了', icon: 'none', duration: 1000 })
+      }
+    }
+  }
+  
+  // 下一页（同一章节内，或跨章节）
+  const goNextPage = () => {
+    if (isPageTransitioning.value) return // 如果正在动画中，不响应
+    
+    const chapterNum = cacheWindow.value.current
+    const cached = chapterCache.value[chapterNum]
+    
+    if (!cached) return
+    
+    // 开始翻页动画
+    isPageTransitioning.value = true
+    
+    if (currentPageIndex.value < cached.pages.length - 1) {
+      // 同一章节内的下一页
+      setTimeout(() => {
+        currentPageIndex.value++
+        currentPageContent.value = cached.pages[currentPageIndex.value]
+        savePageIndex()
+        saveReadingProgress()
+        // 结束动画
+        setTimeout(() => {
+          isPageTransitioning.value = false
+        }, 50)
+      }, 150)
+    } else {
+      // 当前章节最后一页，跳转到下一章的第一页
+      if (cacheWindow.value.next) {
+        setTimeout(() => {
+          slideWindowToNext(true).then(() => {
+            // 窗口滑动完成后，跳转到下一章的第一页
+            const nextCached = chapterCache.value[cacheWindow.value.current]
+            if (nextCached && nextCached.pages.length > 0) {
+              currentPageIndex.value = 0
+              currentPageContent.value = nextCached.pages[0]
+              totalPages.value = nextCached.pages.length
+              currentChapterTitle.value = nextCached.title
+              savePageIndex()
+              saveReadingProgress()
+            }
+            // 结束动画
+            setTimeout(() => {
+              isPageTransitioning.value = false
+            }, 50)
+          })
+        }, 150)
+      } else {
+        isPageTransitioning.value = false
+        uni.showToast({ title: '已经是最后一章最后一页了', icon: 'none', duration: 1000 })
+      }
     }
   }
   
@@ -206,238 +705,82 @@
     })
   }
   
-  // 页面显示时也保存进度（防止用户切换应用后回来）
+  // 触摸/滑动手势（左：上一页，中：菜单，右：下一页）
+  const touchHandlers = createTouchHandlers({
+    onPrevPage: goPrevPage,
+    onNextPage: goNextPage,
+    onOpenMenu: openMenu
+  })
+  
+  // 页面显示时：进入全屏阅读、隐藏底部 tabBar + 保存进度
   onShow(() => {
-    if (bookId.value && chapterNum.value) {
-      saveScrollPosition()
+    enterFullscreenReading()
+
+    // 启动时钟
+    updateClock()
+    if (clockTimer) {
+      clearInterval(clockTimer)
+    }
+    clockTimer = setInterval(updateClock, 1000)
+
+    // 隐藏全局 tabBar（如果存在），避免占用底部空间
+    try {
+      uni.hideTabBar({ animation: false })
+    } catch (e) {
+      console.error('隐藏 tabBar 失败', e)
+    }
+
+    if (bookId.value && cacheWindow.value.current) {
+      savePageIndex()
       saveReadingProgress()
     }
   })
   
-  // 页面隐藏时保存进度
+  // 页面隐藏时：退出全屏、恢复 tabBar + 保存进度
   onHide(() => {
-    if (bookId.value && chapterNum.value) {
-      saveScrollPosition()
+    exitFullscreenReading()
+
+    if (clockTimer) {
+      clearInterval(clockTimer)
+      clockTimer = null
+    }
+
+    try {
+      uni.showTabBar({ animation: false })
+    } catch (e) {
+      console.error('显示 tabBar 失败', e)
+    }
+
+    if (bookId.value && cacheWindow.value.current) {
+      savePageIndex()
       saveReadingProgress()
     }
-    // 清除所有定时器
-    cleanupTimers()
   })
   
   // 页面卸载时清理所有资源
   onUnload(() => {
+    exitFullscreenReading()
+
+    if (clockTimer) {
+      clearInterval(clockTimer)
+      clockTimer = null
+    }
+
+    try {
+      uni.showTabBar({ animation: false })
+    } catch (e) {
+      console.error('显示 tabBar 失败', e)
+    }
+
     // 保存当前进度
-    if (bookId.value && chapterNum.value) {
-      saveScrollPosition()
+    if (bookId.value && cacheWindow.value.current) {
+      savePageIndex()
       saveReadingProgress()
     }
-    // 清理所有定时器
-    cleanupTimers()
-    // 清理响应式数据引用
-    content.value = ''
-    chapters.value = []
+    // 清理缓存（释放内存）
+    chapterCache.value = {}
+    cacheWindow.value = { prev: null, current: null, next: null }
   })
-  
-  // 清理所有定时器
-  const cleanupTimers = () => {
-    if (saveTimer) {
-      clearTimeout(saveTimer)
-      saveTimer = null
-    }
-    if (scrollPositionTimer) {
-      clearTimeout(scrollPositionTimer)
-      scrollPositionTimer = null
-    }
-    if (contentLoadTimer) {
-      clearTimeout(contentLoadTimer)
-      contentLoadTimer = null
-    }
-  }
-  
-  // 保存阅读进度到书架
-  const saveReadingProgress = () => {
-    try {
-      const data = uni.getStorageSync('bookshelf') || '[]'
-      const books = JSON.parse(data)
-      const index = books.findIndex(b => b.id === bookId.value)
-      
-      if (index !== -1) {
-        // 更新阅读进度
-        books[index].lastChapter = title.value
-        books[index].lastChapterNum = chapterNum.value
-        books[index].lastReadTime = Date.now()
-        // 计算阅读进度百分比
-        if (totalChapters.value > 0) {
-          const progress = Math.round((parseInt(chapterNum.value) / totalChapters.value) * 100)
-          books[index].readProgress = progress
-        }
-        uni.setStorageSync('bookshelf', JSON.stringify(books))
-      }
-    } catch (e) {
-      console.error('保存阅读进度失败', e)
-    }
-  }
-  
-  const fetchContent = () => {
-    loading.value = true
-    uni.request({
-      url: 'https://apibi.cc/api/chapter',
-      method: 'GET',
-      data: {
-        id: bookId.value,
-        chapterid: chapterNum.value
-      },
-      success: (res) => {
-        let txt = res.data && res.data.txt ? res.data.txt : ''
-
-        // 简单清洗：去掉常见的水印/域名垃圾字段
-        const patterns = [
-          /mdxs8[◆◇＊\*]?cc/gi,
-          /xiaojinyu8[☆★＊\*]?cc/gi,
-          /mdxs8/gi,
-          /xiaojinyu8/gi,
-          /xiao\s*jinyu8/gi,
-          /([a-z0-9]+\s*[◆◇☆★\*]+\s*[a-z0-9]+)/gi
-        ]
-        patterns.forEach(reg => {
-          txt = txt.replace(reg, '')
-        })
-
-        // 如果中间留下多余空格/空行，可以再简单处理一下
-        txt = txt
-          .replace(/[ \t]+/g, ' ')
-          .replace(/\n{3,}/g, '\n\n')
-
-        content.value = txt
-        // 内容加载完成后恢复滚动位置并保存进度
-        if (contentLoadTimer) {
-          clearTimeout(contentLoadTimer)
-        }
-        contentLoadTimer = setTimeout(() => {
-          if (lastScrollTop.value > 0) {
-            scrollTop.value = lastScrollTop.value
-          }
-          saveReadingProgress()
-          contentLoadTimer = null
-        }, 300)
-      },
-      fail: (err) => {
-        console.error('获取内容失败', err)
-        uni.showToast({ title: '获取内容失败', icon: 'none' })
-      },
-      complete: () => {
-        loading.value = false
-      }
-    })
-  }
   </script>
   
-  <style scoped>
-.page {
-  flex: 1;
-  /* 柔和的纸张背景色 */
-  background-color: #fdf6ec;
-  width: 100%;
-  box-sizing: border-box;
-  overflow-x: hidden;
-  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, "PingFang SC",
-    "Helvetica Neue", Arial, sans-serif;
-  /* 适配不同设备 */
-  min-height: 100vh;
-  display: flex;
-  flex-direction: column;
-}
-
-/* 加载态 */
-.loading {
-  padding: 24px 0;
-  text-align: center;
-  color: #6b7280;
-  font-size: 13px;
-}
-
-/* 正文滚动区域 */
-.content-scroll {
-  flex: 1;
-  width: 100%;
-  box-sizing: border-box;
-  overflow-x: hidden;
-  /* 适配不同设备的安全区域，为底部按钮留出空间 */
-  padding-bottom: calc(52px + env(safe-area-inset-bottom));
-}
-
-/* 标题区 */
-.chapter-header {
-  padding: 10px 18px 4px;
-  margin: 0;
-  background-color: transparent;
-}
-
-.chapter-title {
-  font-size: 17px;
-  font-weight: 600;
-  text-align: center;
-  color: #111827;
-  line-height: 1.3;
-}
-
-/* 正文文字：适合长时间阅读 */
-.content-text {
-  font-size: 17px;
-  line-height: 1.9;
-  color: #1f2933;
-  white-space: pre-wrap;
-  display: block;
-  padding: 0 18px 20px;
-  margin-top: 0;
-  box-sizing: border-box;
-  /* 适配不同设备的文字大小 */
-  word-break: break-word;
-}
-
-/* 章节导航栏 */
-.chapter-nav {
-  position: fixed;
-  bottom: 0;
-  left: 0;
-  right: 0;
-  display: flex;
-  align-items: center;
-  justify-content: space-around;
-  padding: 8px 12px;
-  padding-bottom: calc(8px + env(safe-area-inset-bottom));
-  background-color: #ffffff;
-  border-top: 1px solid #e5e7eb;
-  box-shadow: 0 -2px 10px rgba(15, 23, 42, 0.05);
-  z-index: 100;
-  /* 适配不同设备的安全区域 */
-}
-
-.nav-btn {
-  flex: 1;
-  padding: 6px 10px;
-  margin: 0 3px;
-  background-color: #6b7280;
-  border-radius: 8px;
-  text-align: center;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  height: 36px;
-}
-
-.nav-btn text {
-  font-size: 13px;
-  color: #ffffff;
-  font-weight: 500;
-}
-
-.nav-btn.disabled {
-  background-color: #d1d5db;
-  opacity: 0.6;
-}
-
-.nav-btn.disabled text {
-  color: #9ca3af;
-}
-</style>
+  <style scoped src="./read.css"></style>

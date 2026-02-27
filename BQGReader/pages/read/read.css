@@ -1,0 +1,325 @@
+/**
+ * 阅读页样式
+ * - 日间/夜间模式、暖黄护眼背景
+ * - 翻页点击区域（左/中/右）、底部菜单、顶部返回栏
+ * - 正文排版、章节标题、时钟等
+ */
+.page {
+  flex: 1;
+  /* 日间模式：暖黄护眼背景 */
+  background-color: #f8f1e4;
+  width: 100%;
+  height: 100vh;
+  box-sizing: border-box;
+  overflow: hidden; /* 禁止页面本身滚动 */
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, "PingFang SC",
+    "Helvetica Neue", Arial, sans-serif;
+  /* 适配不同设备 */
+  display: flex;
+  flex-direction: column;
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  /* 禁止垂直方向原生滑动，仅允许左右滑动用于翻页 */
+  touch-action: pan-x;
+}
+
+/* 夜间模式整体配色 */
+.page.night-mode {
+  /* 柔和深灰夜间背景，避免纯黑刺眼 */
+  background-color: #1f2329;
+}
+
+.page.night-mode .chapter-title-small {
+  /* 标题略浅一点的灰 */
+  color: #9ca3af;
+}
+
+.page.night-mode .content-text {
+  /* 正文改为更柔和的中灰，降低对比减少刺眼感 */
+  color: #d1d5db;
+}
+
+.page.night-mode .bottom-menu .menu-content {
+  /* 底部弹窗稍微比背景浅一点，区分层级 */
+  background-color: #262b33;
+}
+
+.page.night-mode .menu-item {
+  background-color: #323843;
+}
+
+.page.night-mode .menu-item text {
+  color: #e5e7eb;
+}
+
+.top-btn {
+  padding: 4px 10px;
+  border-radius: 999px;
+  background-color: rgba(55, 65, 81, 0.16);
+}
+
+.top-btn text {
+  font-size: 12px;
+  color: #374151;
+}
+
+.page.night-mode .top-btn {
+  background-color: rgba(0, 0, 0, 0.35);
+}
+
+.page.night-mode .top-btn text {
+  color: #e5e7eb;
+}
+
+/* 左下角时间显示 */
+.read-clock {
+  position: absolute;
+  left: 14px;
+  bottom: 12px;
+  z-index: 9;
+  padding: 2px 6px;
+  border-radius: 8px;
+  background-color: rgba(248, 241, 228, 0.65);
+}
+
+.read-clock-text {
+  font-size: 11px;
+  color: #6b7280;
+}
+
+.page.night-mode .read-clock {
+  background-color: rgba(31, 35, 41, 0.55);
+}
+
+.page.night-mode .read-clock-text {
+  color: #9ca3af;
+}
+
+/* 章节标题行：左侧标题，右侧夜间按钮 */
+.chapter-header-row {
+  width: 100%;
+  padding: 4px 12px 0 12px;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  position: relative;
+  z-index: 10; /* 确保夜间按钮位于翻页点击区域之上 */
+}
+
+/* 加载态 */
+.loading {
+  padding: 24px 0;
+  text-align: center;
+  color: #6b7280;
+  font-size: 13px;
+}
+
+/* 内容容器 */
+.content-container {
+  flex: 1;
+  width: 100%;
+  height: 100%;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  overflow: visible;
+}
+
+/* 顶部预留给系统状态栏的空白区域 */
+.status-bar-spacer {
+  width: 100%;
+  flex-shrink: 0;
+  background-color: transparent; /* 显示为与 page 相同的背景色 */
+}
+
+/* 左上角小字标题 */
+.chapter-title-small {
+  font-size: 12px;
+  color: #7c6a4a;
+  padding: 8px 18px 4px 18px;
+  line-height: 1.4;
+  flex-shrink: 0;
+}
+
+/* 页面内容区域 */
+.page-content {
+  flex: 1;
+  width: 100%;
+  box-sizing: border-box;
+  overflow: visible;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-start;
+  position: relative;
+}
+
+/* 内容包装器 - 用于翻页动画 */
+.content-wrapper {
+  width: 100%;
+  flex: 1;
+  opacity: 1;
+  transition: opacity 0.2s ease-in-out;
+  display: flex;
+  flex-direction: column;
+  overflow: visible;
+  min-height: 0;
+  position: relative; /* 让时钟在内容盒子内定位 */
+}
+
+.content-wrapper.page-transition {
+  opacity: 0;
+}
+
+/* 正文文字：适合长时间阅读 */
+.content-text {
+  font-size: 17px;
+  line-height: 1.8;
+  /* 日间：略偏棕色，减少纯黑刺眼感 */
+  color: #3b2f23;
+  white-space: pre-wrap;
+  display: block;
+  padding: 8px 18px 20px 18px;
+  box-sizing: border-box;
+  word-break: break-word;
+  word-wrap: break-word;
+  width: 100%;
+  text-align: justify;
+  letter-spacing: 0.5px;
+  overflow: visible;
+  flex-shrink: 0;
+}
+
+
+/* 左右点击区域 - 实现翻页功能 */
+/* 屏幕均分为8份：左3份(37.5%)，中2份(25%)，右3份(37.5%) */
+.click-area {
+  position: absolute;
+  top: 0;
+  bottom: calc(52px + env(safe-area-inset-bottom));
+  z-index: 1; /* 保证头部区域的按钮在其上方可点击 */
+  background-color: transparent;
+  pointer-events: auto;
+}
+
+.left-area {
+  left: 0;
+  width: 37.5%;
+}
+
+.center-area {
+  left: 37.5%;
+  width: 25%;
+}
+
+.right-area {
+  left: 62.5%;
+  width: 37.5%;
+}
+
+/* 底部弹出菜单 */
+.bottom-menu {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 1000;
+}
+
+.menu-overlay {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  background-color: rgba(0, 0, 0, 0.5);
+}
+
+.menu-content {
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  right: 0;
+  background-color: #faf3e5;
+  border-top-left-radius: 16px;
+  border-top-right-radius: 16px;
+  padding: 14px 20px;
+  padding-bottom: calc(14px + env(safe-area-inset-bottom));
+  box-shadow: 0 -2px 10px rgba(0, 0, 0, 0.1);
+}
+
+/* 顶部返回 + 书名栏（随目录菜单一起出现） */
+.top-menu-bar {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  /* 整体高度再高一点，让设备状态栏和返回/书名之间的空白更充足 */
+  height: 76px;
+  padding: 0 12px 10px 12px;
+  box-sizing: border-box;
+  display: flex;
+  align-items: flex-end; /* 内容靠底部，对上半部分留出空白区域 */
+  background-color: rgba(248, 241, 228, 0.95);
+}
+
+.top-menu-back {
+  padding: 0 8px 0 0;
+  display: flex;
+  align-items: center; /* 让箭头与书名在同一垂直中心线上 */
+}
+
+.top-menu-back-arrow {
+  font-size: 20px;
+  color: #3b2f23;
+}
+
+.top-menu-title {
+  flex: 1;
+  overflow: hidden;
+}
+
+.top-menu-title-text {
+  font-size: 15px;
+  color: #3b2f23;
+  font-weight: 600;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+
+.page.night-mode .top-menu-bar {
+  background-color: rgba(31, 35, 41, 0.96);
+}
+
+.page.night-mode .top-menu-back-arrow,
+.page.night-mode .top-menu-title-text {
+  color: #e5e7eb;
+}
+
+.menu-row {
+  flex-direction: row;
+  display: flex;
+  align-items: center;
+  justify-content: space-around;
+}
+
+.menu-item {
+  flex: 1;
+  padding: 8px 4px;
+  border-radius: 10px;
+  background-color: #f0e3cf;
+  margin: 0 4px;
+  text-align: center;
+}
+
+.menu-item-label {
+  font-size: 14px;
+  color: #3b2f23;
+  font-weight: 500;
+}
