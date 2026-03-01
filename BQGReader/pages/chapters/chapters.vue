@@ -77,7 +77,7 @@ import { ref, nextTick } from 'vue'
     }
   })
 
-  // 页面显示时，同步全局主题到目录页
+  // 页面显示时，同步全局主题并刷新阅读进度（从阅读页返回时更新）
   onShow(() => {
     try {
       const night = uni.getStorageSync('reader_nightMode')
@@ -91,6 +91,7 @@ import { ref, nextTick } from 'vue'
     } catch (e) {
       console.error('加载夜间模式失败', e)
     }
+    if (bookId.value) loadLastReadChapter()
   })
   
   // 加载最后阅读的章节

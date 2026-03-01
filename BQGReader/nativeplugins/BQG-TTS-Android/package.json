@@ -1,0 +1,19 @@
+{
+  "name": "BQG-TTS-Android",
+  "id": "BQG-TTS-Android",
+  "version": "1.0.0",
+  "description": "Android 原生 TextToSpeech 听书插件",
+  "_dp_type": "nativeplugin",
+  "_dp_nativeplugin": {
+    "android": {
+      "plugins": [
+        {
+          "type": "module",
+          "name": "BQG-TTS-Android",
+          "class": "com.bqg.reader.tts.BQGTTSModule"
+        }
+      ],
+      "integrateType": "aar"
+    }
+  }
+}

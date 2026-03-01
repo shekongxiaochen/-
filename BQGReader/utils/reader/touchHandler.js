@@ -1,6 +1,6 @@
 /**
  * @file touchHandler.js
- * @description 阅读页触摸/滑动手势：区分点击与滑动，左/中/右区域分别处理上一页、打开菜单、下一页。
+ * @description 阅读页触摸/滑动手势：左/中/右区域分别处理上一页、打开菜单、下一页
  * @param {{ onPrevPage: () => void, onNextPage: () => void, onOpenMenu: () => void }} callbacks
  * @returns {{ onTouchStart, onTouchMove, onLeftTouchEnd, onCenterTouchEnd, onRightTouchEnd }}
  */
@@ -38,11 +38,6 @@ export function createTouchHandlers(callbacks) {
   }
 
   function handleTouchEnd(e, area) {
-    if (isScrolling) {
-      isSwipeGesture = false
-      return
-    }
-
     const touchEndX = e.changedTouches[0].clientX
     const touchEndY = e.changedTouches[0].clientY
     const touchEndTime = Date.now()
@@ -51,6 +46,11 @@ export function createTouchHandlers(callbacks) {
     const absDeltaX = Math.abs(deltaX)
     const absDeltaY = Math.abs(deltaY)
     const deltaTime = touchEndTime - touchStartTime
+
+    if (isScrolling) {
+      isSwipeGesture = false
+      return
+    }
 
     if (isSwipeGesture && absDeltaX > 50 && absDeltaX > absDeltaY) {
       if (deltaX < 0) onNextPage()

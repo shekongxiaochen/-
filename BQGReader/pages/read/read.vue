@@ -5,7 +5,7 @@
   - 章节加载与缓存、阅读进度持久化
 -->
 <template>
-    <view :class="['page', { 'night-mode': isNightMode }]">
+    <view :class="['page', { 'night-mode': isNightMode, 'page-picker-open': showPagePicker }]">
       <view v-if="loading" class="loading">加载中...</view>
   
       <view v-else class="content-container">
@@ -14,9 +14,9 @@
 
         <view class="page-content" :style="{ height: pageHeight + 'px' }">
           <view class="content-wrapper" :class="{ 'page-transition': isPageTransitioning }">
-            <!-- 章节标题 + 夜间按钮 同一行 -->
+            <!-- 章节标题 + 夜间按钮 同一行；第一页时标题字号较大 -->
             <view class="chapter-header-row">
-              <view class="chapter-title-small">{{ currentChapterTitle }}</view>
+              <view :class="['chapter-title-small', { 'chapter-title-first-page': currentPageIndex === 0 }]">{{ currentChapterTitle }}</view>
               <view class="top-btn" @click.stop="toggleNightMode">
                 <text>{{ isNightMode ? '日间' : '夜间' }}</text>
               </view>
@@ -26,6 +26,10 @@
             <!-- 左下角时间（不占正文布局，覆盖在内容盒子里） -->
             <view class="read-clock">
               <text class="read-clock-text">{{ currentTime }}</text>
+            </view>
+            <!-- 右下角页数：当前页/本章总页数 -->
+            <view class="read-page-indicator">
+              <text class="read-page-indicator-text">{{ (currentPageIndex + 1) }}/{{ totalPages || 1 }}</text>
             </view>
           </view>
         </view>
@@ -57,6 +61,43 @@
             <view class="menu-item" @click="openFontSizeSheet">
               <text class="menu-item-label">字号</text>
             </view>
+            <view class="menu-item" @click="openPagePicker">
+              <text class="menu-item-label">选页</text>
+            </view>
+          </view>
+        </view>
+      </view>
+
+      <!-- 选页浮层：固定、禁止上下滑动；层叠卡片左右滑动，双击进入；单击空白处关闭 -->
+      <view
+        v-if="showPagePicker"
+        class="page-picker-overlay"
+        @click="closePagePicker"
+        @touchmove.stop.prevent
+      >
+        <view class="page-picker-content" @touchmove.stop>
+          <view class="page-picker-title">选择页码（双击进入）</view>
+          <view class="page-picker-scroll-wrap">
+          <scroll-view
+            scroll-x
+            class="page-picker-scroll"
+            :scroll-into-view="pagePickerScrollIntoView"
+            scroll-with-animation
+            @scroll="onPagePickerScroll"
+          >
+            <view
+              v-for="(pageText, i) in pagePickerPages"
+              :id="'page-card-' + i"
+              :key="i"
+              class="page-picker-card"
+              :class="{ center: i === pagePickerFloatIndex }"
+              @click.stop="onPageCardTap(i)"
+            >
+              <text class="page-picker-card-num">{{ i + 1 }} / {{ pagePickerPages.length }}</text>
+              <text class="page-picker-card-preview">{{ pagePreview(pageText) }}</text>
+            </view>
+            <view class="page-picker-scroll-tail"></view>
+          </scroll-view>
           </view>
         </view>
       </view>
@@ -64,7 +105,7 @@
   </template>
   
   <script setup>
-  import { ref } from 'vue'
+  import { ref, computed, nextTick } from 'vue'
   import { onLoad, onShow, onHide, onUnload } from '@dcloudio/uni-app'
   import { formatParagraphs } from '@/utils/reader/paragraphFormat.js'
   import { paginateContent as paginateContentImpl } from '@/utils/reader/pagination.js'
@@ -105,10 +146,30 @@
   const statusBarHeight = ref(0) // 顶部预留给状态栏的高度
   const showMenu = ref(false) // 是否显示底部菜单
   const isPageTransitioning = ref(false) // 是否正在翻页动画中
+  const showPagePicker = ref(false) // 选页浮层
+  const pagePickerScrollIntoView = ref('') // 选页横向滚动定位到当前页
+  const pagePickerCenterIndex = ref(0) // 滑动时视口最中间的卡片索引
+  const pagePickerPinnedIndex = ref(null) // 单击锁定的浮上页；滑动后置空，由滑动逻辑接管
+  let lastTappedPageIndex = -1
+  let lastTappedPageTime = 0
   
   // 章节缓存（滑动窗口，最多3章）
   const chapterCache = ref({}) // { chapterNum: { content, pages, pageIndex } }
   const cacheWindow = ref({ prev: null, current: null, next: null }) // 缓存窗口
+
+  // 选页浮层：当前章节的页列表
+  const pagePickerPages = computed(() => {
+    const ch = cacheWindow.value.current
+    const cached = chapterCache.value[ch]
+    return cached?.pages || []
+  })
+
+  // 当前“浮上”的卡片：优先滑动结果，否则为单击锁定的页
+  const pagePickerFloatIndex = computed(() => {
+    const pinned = pagePickerPinnedIndex.value
+    if (pinned !== null && pinned !== undefined) return pinned
+    return pagePickerCenterIndex.value
+  })
   
   let systemInfo = null
   
@@ -178,14 +239,9 @@
     if (!local || !local.content) return false
 
     const pages = paginateContent(local.content)
-    const savedPageIndex = loadPageIndexImpl(bookId.value, chapterNum)
-    let fixedPageIndex = savedPageIndex
-    if (!Number.isFinite(fixedPageIndex) || fixedPageIndex < 0) {
-      fixedPageIndex = 0
-    }
-    if (pages.length > 0 && fixedPageIndex > pages.length - 1) {
-      fixedPageIndex = pages.length - 1
-    }
+    let fixedPageIndex = loadPageIndexImpl(bookId.value, chapterNum)
+    if (!Number.isFinite(fixedPageIndex) || fixedPageIndex < 0) fixedPageIndex = 0
+    if (pages.length > 0 && fixedPageIndex > pages.length - 1) fixedPageIndex = pages.length - 1
 
     // 章节标题优先使用目录里的（如果已加载），否则退回本地缓存里的
     const chapter = chapters.value.find(c => c.index === chapterNum)
@@ -398,6 +454,83 @@
     enterFullscreenReading()
   }
 
+  // 选页：打开浮层时定位到当前页并让当前页浮上；横向滑动选页，双击进入
+  const openPagePicker = () => {
+    showMenu.value = false
+    const pages = pagePickerPages.value
+    if (!pages.length) {
+      uni.showToast({ title: '本章暂无内容', icon: 'none' })
+      return
+    }
+    const idx = currentPageIndex.value
+    showPagePicker.value = true
+    pagePickerPinnedIndex.value = idx
+    pagePickerCenterIndex.value = idx
+    pagePickerScrollIntoView.value = ''
+    nextTick(() => {
+      pagePickerScrollIntoView.value = 'page-card-' + idx
+      setTimeout(() => {
+        pagePickerScrollIntoView.value = 'page-card-' + idx
+      }, 80)
+    })
+  }
+
+  // 选页滑动时：视口最中间的卡片放大且置顶
+  const PAGE_CARD_WIDTH = 144
+  const PAGE_CARD_OVERLAP = 32
+  const PAGE_CARD_STEP = PAGE_CARD_WIDTH - PAGE_CARD_OVERLAP
+
+  const getPagePickerScrollWidth = () => {
+    if (!systemInfo) return 300
+    const contentW = Math.min(systemInfo.windowWidth * 0.9, 360)
+    return contentW - 32
+  }
+
+  const onPagePickerScroll = (e) => {
+    pagePickerPinnedIndex.value = null // 滑动优先：取消单击锁定，改由滑动决定浮上页
+    const scrollLeft = e.detail?.scrollLeft ?? 0
+    const viewW = getPagePickerScrollWidth()
+    const centerPos = scrollLeft + viewW / 2
+    const cardCenterOffset = PAGE_CARD_WIDTH / 2
+    let idx = Math.round((centerPos - cardCenterOffset) / PAGE_CARD_STEP)
+    const len = pagePickerPages.value.length
+    idx = Math.max(0, Math.min(idx, len - 1))
+    pagePickerCenterIndex.value = idx
+  }
+
+  const closePagePicker = () => {
+    showPagePicker.value = false
+    enterFullscreenReading()
+  }
+
+  const pagePreview = (text) => {
+    if (!text || typeof text !== 'string') return ''
+    const t = text.replace(/\s+/g, ' ').trim()
+    return t.length > 28 ? t.slice(0, 28) + '…' : t
+  }
+
+  const onPageCardTap = (index) => {
+    const now = Date.now()
+    if (lastTappedPageIndex === index && now - lastTappedPageTime < 400) {
+      lastTappedPageIndex = -1
+      goToPageByIndex(index)
+      closePagePicker()
+      return
+    }
+    lastTappedPageIndex = index
+    lastTappedPageTime = now
+    // 单击：让该页浮上（放大置顶）；若之后再滑动则改由滑动决定
+    pagePickerPinnedIndex.value = index
+  }
+
+  const goToPageByIndex = (index) => {
+    const ch = cacheWindow.value.current
+    const cached = chapterCache.value[ch]
+    if (!cached || !cached.pages || !cached.pages[index]) return
+    cached.pageIndex = index
+    displayCurrentChapter()
+  }
+
   // 返回上一页/书架
   const goBack = () => {
     try {
@@ -567,10 +700,17 @@
       initCacheWindow()
     }).catch((err) => {
       console.error('获取章节列表失败', err)
+      const msg = (err && err.errMsg) ? String(err.errMsg) : ''
+      const isNetwork = /fail|resolve|network|timeout/i.test(msg)
+      uni.showToast({
+        title: isNetwork ? '网络异常，请检查网络后重试' : '获取章节列表失败',
+        icon: 'none',
+        duration: 2500
+      })
     })
   }
 
-  // 保存当前页索引（封装调用）
+  // 保存当前页索引
   const savePageIndex = () => {
     const chapterNum = cacheWindow.value.current
     if (!chapterNum) return
@@ -704,7 +844,7 @@
       url: `/pages/chapters/chapters?bookId=${bookId.value}&title=${btitle}&author=${bauthor}`
     })
   }
-  
+
   // 触摸/滑动手势（左：上一页，中：菜单，右：下一页）
   const touchHandlers = createTouchHandlers({
     onPrevPage: goPrevPage,
