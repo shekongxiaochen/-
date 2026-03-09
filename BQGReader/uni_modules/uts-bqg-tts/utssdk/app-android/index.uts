@@ -1,0 +1,31 @@
+/**
+ * BQG 听书 Android TTS 实现
+ * 使用 Kotlin 混编 BQGTtsHelper 避免 UTS 匿名类编译问题
+ */
+import { SpeakOptions } from '../interface.uts'
+import { BQGTtsHelper } from 'uts.sdk.modules.utsBqgTts'
+
+const QUEUE_FLUSH = 0
+const QUEUE_ADD = 1
+
+export function speak(options : SpeakOptions) : void {
+  const text = options.text ?? ''
+  if (text.length == 0) {
+    options.onDone?.()
+    return
+  }
+  const onDone = options.onDone ?? null
+  const onError = options.onError ?? null
+  const onRange = options.onRange ?? null
+  const utteranceId = options.utteranceId ?? 'bqg_0'
+  const queueMode = options.queueMode == 'add' ? QUEUE_ADD : QUEUE_FLUSH
+  BQGTtsHelper.speak(text, utteranceId, queueMode, onDone, onError, onRange)
+}
+
+export function stop() : void {
+  BQGTtsHelper.stop()
+}
+
+export function setSpeechRate(rate : number) : void {
+  BQGTtsHelper.setSpeechRate(rate)
+}

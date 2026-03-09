@@ -34,11 +34,13 @@
           </view>
         </view>
       </scroll-view>
+      <global-tts-bar />
     </view>
   </template>
   
   <script setup>
   import { ref } from 'vue'
+  import GlobalTtsBar from '@/components/global-tts-bar/global-tts-bar.vue'
   
   const keyword = ref('')
   const books = ref([])

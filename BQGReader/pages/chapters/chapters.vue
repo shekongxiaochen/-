@@ -43,11 +43,13 @@
           <text v-if="chapter.index === lastChapterNum" class="chapter-badge">读到</text>
         </view>
       </scroll-view>
+      <global-tts-bar />
     </view>
   </template>
   
 <script setup>
 import { ref, nextTick } from 'vue'
+import GlobalTtsBar from '@/components/global-tts-bar/global-tts-bar.vue'
   import { onLoad, onShow, onUnload } from '@dcloudio/uni-app'
   import { useStore } from 'vuex'
   

@@ -1,0 +1,18 @@
+{
+  "id": "uts-bqg-tts",
+  "displayName": "BQG听书 TTS（Android）",
+  "version": "1.0.0",
+  "description": "Android 原生 TTS 听书插件，支持 speak/stop 与 onDone 回调",
+  "keywords": ["uts", "tts", "听书", "朗读"],
+  "repository": "",
+  "engines": { "HBuilderX": "^3.94" },
+  "uni_modules": {
+    "dependencies": [],
+    "platforms": {
+      "client": {
+        "Vue": { "vue2": "y", "vue3": "y" },
+        "App": { "app-android": "y", "app-ios": "n" }
+      }
+    }
+  }
+}

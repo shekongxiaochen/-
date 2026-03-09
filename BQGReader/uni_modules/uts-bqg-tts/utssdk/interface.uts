@@ -1,0 +1,32 @@
+/**
+ * BQG 听书 TTS 插件对外接口
+ * - speak: 朗读一段文本，可选 onDone 在读完时回调
+ * - stop: 停止朗读
+ */
+
+export type SpeakOptions = {
+  /** 要朗读的文本 */
+  text : string
+  /** 可选：读完该段后的回调（用于连续播报下一段） */
+  onDone ?: (() => void) | null
+  /** 可选：朗读出错回调（用于停止/提示，不应当等同于 onDone） */
+  onError ?: (() => void) | null
+  /**
+   * 可选：朗读到某个范围时回调（用于同步翻页/高亮）
+   * start/end 为当前 utterance 的字符索引范围
+   */
+  onRange ?: ((start : number, end : number) => void) | null
+  /** 可选：唯一标识，用于 QUEUE_ADD 时区分不同段落 */
+  utteranceId ?: string
+  /** 可选：'flush' 清空队列立即播（默认），'add' 追加到队列减少停顿 */
+  queueMode ?: 'flush' | 'add'
+}
+
+/** 朗读一段文本；若传入 onDone，会在本段读完时调用（仅调用一次） */
+export type Speak = (options : SpeakOptions) => void
+
+/** 停止当前朗读 */
+export type Stop = () => void
+
+/** 设置语速，0.5～2.0，1.0 为正常 */
+export type SetSpeechRate = (rate : number) => void

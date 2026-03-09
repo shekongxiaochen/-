@@ -24,11 +24,13 @@
         <text class="last-read-arrow">›</text>
       </view>
     </scroll-view>
+    <global-tts-bar />
   </view>
 </template>
 
 <script setup>
 import { ref } from 'vue'
+import GlobalTtsBar from '@/components/global-tts-bar/global-tts-bar.vue'
 import { onLoad, onShow } from '@dcloudio/uni-app'
 
 const lastReadBook = ref(null)

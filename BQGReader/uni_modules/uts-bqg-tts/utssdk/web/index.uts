@@ -1,0 +1,12 @@
+/**
+ * Web 端占位：听书仅支持 Android，其他平台无操作
+ */
+import { SpeakOptions } from '../interface.uts'
+
+export function speak(options : SpeakOptions) : void {
+  options.onDone?.()
+}
+
+export function stop() : void {}
+
+export function setSpeechRate(rate : number) : void {}

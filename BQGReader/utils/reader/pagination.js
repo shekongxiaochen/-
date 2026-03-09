@@ -19,9 +19,10 @@ export function paginateContent(text, opts = {}) {
   const lineHeight = 1.8
   const lineHeightPx = fontSize * lineHeight
 
-  const titleHeight = 32
+  const titleHeight = 28
   const paddingTop = 8
-  const paddingBottom = 24
+  // 底部需要给时间 + 页码留出更多空间，避免文字顶到叠加区域
+  const paddingBottom = 40
   const maxHeight = pageHeight - titleHeight - paddingTop - paddingBottom
 
   const paddingHorizontal = 36
